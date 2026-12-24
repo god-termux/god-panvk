@@ -22,22 +22,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends bison flex glslang-tools libclang-20-dev libclang-cpp20-dev \
             libclc-20 libclc-20-dev libdrm-dev libelf-dev libllvmspirvlib-20-dev llvm-20-dev clang-20 ninja-build \
-            pkg-config spirv-tools zlib1g-dev libexpat1-dev
+            pkg-config spirv-tools zlib1g-dev libexpat1-dev python3-mako python3-yaml python3-packaging
           pipx install --force "meson==$MESON_VERSION"
-          pipx inject meson mako pyyaml packaging
           echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
           echo "LIBCLANG_PATH=/usr/lib/llvm-20/lib" >> "$GITHUB_ENV"
       - name: Rust
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal -t aarch64-linux-android
           rustup default "$RUST_VERSION"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/bindgen
           key: bindgen-${{ env.BINDGEN_VERSION }}-${{ env.RUST_VERSION }}
