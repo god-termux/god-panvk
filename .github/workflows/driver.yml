@@ -1,0 +1,94 @@
+# Builds the driver for arm64 Android. A tag such as god-1 also publishes it in Releases.
+name: driver
+on:
+  push:
+    branches: [main]
+    tags: ['god-*']
+    paths: ['god/**', 'patches/mesa-27/**', '.github/workflows/driver.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: driver-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MESA_COMMIT: 3d8cf514edb55209111fbda3dbc6d6cb48717af0
+  NDK_VERSION: 27.2.12479018 # r27c
+  RUST_VERSION: 1.100.1
+  BINDGEN_VERSION: 0.73.2
+  MESON_VERSION: 1.11.2
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends bison flex glslang-tools libclang-20-dev libclang-cpp20-dev \
+            libclc-20 libclc-20-dev libdrm-dev libelf-dev libllvmspirvlib-20-dev llvm-20-dev clang-20 ninja-build \
+            pkg-config spirv-tools zlib1g-dev libexpat1-dev
+          pipx install --force "meson==$MESON_VERSION"
+          pipx inject meson mako pyyaml packaging
+          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+          echo "LIBCLANG_PATH=/usr/lib/llvm-20/lib" >> "$GITHUB_ENV"
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal -t aarch64-linux-android
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/bindgen
+          key: bindgen-${{ env.BINDGEN_VERSION }}-${{ env.RUST_VERSION }}
+      - name: bindgen
+        run: '[ -x ~/.cargo/bin/bindgen ] || cargo install --locked bindgen-cli --version "$BINDGEN_VERSION"'
+      - name: NDK
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Mesa and patches
+        run: |
+          git init -q work/mesa && cd work/mesa
+          git fetch -q --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git "$MESA_COMMIT"
+          git checkout -q FETCH_HEAD
+          git apply ../../patches/mesa-27/000[1-689]-*.patch
+          patch -p1 --no-backup-if-mismatch < ../../god/god-panvk.patch
+      - name: Mesa tools for the PC
+        run: sh scripts/bootstrap-host-tools.sh --mesa "$PWD/work/mesa" --out "$PWD/build/host"
+      - name: Libraries for Android
+        run: sh scripts/build-android-deps.sh --api 29 --ndk "$NDK" --out "$PWD/work/android-deps"
+      - name: Driver
+        run: |
+          MESA=$PWD/work/mesa HOST=$PWD/build/host DEPS=$PWD/work/android-deps bash god/build.sh "$PWD/build/driver"
+          mkdir dist && cp build/driver/libvulkan_panfrost.so god/README.md dist/
+          cp work/mesa/licenses/MIT dist/LICENSE-MIT.txt
+          cp NOTICE.md dist/ && cd dist
+          file libvulkan_panfrost.so | grep -q 'ARM aarch64'
+          "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf --dyn-syms libvulkan_panfrost.so | grep -q vk_icdGetInstanceProcAddr
+          xz -9 -T1 -k libvulkan_panfrost.so
+          sha256sum libvulkan_panfrost.so* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: god-panvk
+          path: dist/
+      - name: Logs
+        if: failure()
+        run: tail -n 60 build/*.log build/host/meson-logs/meson-log.txt build/driver/mesa/meson-logs/meson-log.txt 2>/dev/null || true
+  release:
+    if: startsWith(github.ref, 'refs/tags/god-')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: god-panvk
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "God PanVK ${GITHUB_REF_NAME#god-}" \
+            --notes "PanVK (Mesa 27) for arm64 Android with a Mali GPU. Built by GitHub Actions from commit $GITHUB_SHA. Tested only on Mali-G57 (Valhall v9). Not a conformant Vulkan driver. See README.md."
