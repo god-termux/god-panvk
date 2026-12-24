@@ -1,3 +1,5 @@
+> **This is the god-termux fork.** What it changes, how to build it and how to use it: [god/README.md](god/README.md).
+
 <h1 align="center">Mesa PanVK for Android (mali_kbase)</h1>
 
 <p align="center">
